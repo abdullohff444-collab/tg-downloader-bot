@@ -426,10 +426,6 @@ def main() -> None:
     )
     logging.getLogger("httpx").setLevel(logging.WARNING)  # hide token in URLs
 
-    port = os.environ.get("PORT", "").strip()
-    if port.isdigit():
-        _start_health_server(int(port))
-
     load_dotenv()
     token = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
     if not token or token == "PASTE_YOUR_TOKEN_HERE":
@@ -442,6 +438,16 @@ def main() -> None:
 
     proxy = os.environ.get("PROXY_URL", "").strip() or None
     api_base = os.environ.get("TELEGRAM_API_BASE", "").strip().rstrip("/")
+    public_url = (
+        os.environ.get("WEBHOOK_URL", "").strip()
+        or os.environ.get("RENDER_EXTERNAL_URL", "").strip()
+    ).rstrip("/")
+    port = os.environ.get("PORT", "").strip()
+
+    # In webhook mode the web server takes the port itself.
+    if port.isdigit() and not public_url:
+        _start_health_server(int(port))
+
     _preflight(proxy, api_base + "/bot" if api_base else "https://api.telegram.org/bot")
 
     builder = (
@@ -466,7 +472,21 @@ def main() -> None:
     app.add_handler(MessageHandler(~filters.TEXT, on_unsupported))
 
     log.info("Бот запущен. Остановить: Ctrl+C")
-    app.run_polling(allowed_updates=Update.ALL_TYPES, drop_pending_updates=True)
+    if public_url:
+        # Hosted mode (Render/Koyeb): Telegram calls our webhook and wakes the
+        # free instance up, so no separate keep-alive pinger is needed.
+        app.run_webhook(
+            listen="0.0.0.0",
+            port=int(port) if port.isdigit() else 8080,
+            url_path=token,
+            webhook_url=f"{public_url}/{token}",
+            allowed_updates=Update.ALL_TYPES,
+            drop_pending_updates=False,
+        )
+    else:
+        app.run_polling(
+            allowed_updates=Update.ALL_TYPES, drop_pending_updates=True
+        )
 
 
 if __name__ == "__main__":
