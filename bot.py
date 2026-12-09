@@ -196,9 +196,58 @@ def _pick_file(outdir: Path) -> Path | None:
     return max(files, key=lambda p: p.stat().st_size, default=None)
 
 
+def _is_youtube(source: str) -> bool:
+    low = source.lower()
+    return "youtube.com" in low or "youtu.be" in low or low.startswith("ytsearch")
+
+
+def _auth_error(exc: Exception) -> bool:
+    low = str(exc).lower()
+    return any(
+        marker in low
+        for marker in ("sign in", "log in", "login", "not a bot", "cookies")
+    )
+
+
+def _clear_dir(outdir: Path) -> None:
+    for item in outdir.iterdir():
+        try:
+            if item.is_dir():
+                shutil.rmtree(item, ignore_errors=True)
+            else:
+                item.unlink()
+        except OSError:
+            pass
+
+
+def _youtube_client_opts() -> dict:
+    # Datacenter IPs often get "Sign in to confirm you're not a bot".
+    # These players need no login and sometimes pass where the default fails.
+    return {
+        "extractor_args": {
+            "youtube": {"player_client": ["web_embedded", "tv", "ios"]}
+        }
+    }
+
+
 def _download_video(url: str, outdir: Path) -> tuple[Path, str]:
-    with yt_dlp.YoutubeDL(_ydl_options(outdir, audio=False)) as ydl:
-        info = ydl.extract_info(url, download=True)
+    attempts = [{}, _youtube_client_opts()] if _is_youtube(url) else [{}]
+    last_error: Exception | None = None
+    info = None
+    for extra in attempts:
+        opts = _ydl_options(outdir, audio=False)
+        opts.update(extra)
+        try:
+            with yt_dlp.YoutubeDL(opts) as ydl:
+                info = ydl.extract_info(url, download=True)
+            break
+        except yt_dlp.utils.DownloadError as exc:
+            last_error = exc
+            _clear_dir(outdir)
+            if not _auth_error(exc):
+                break
+    if info is None:
+        raise last_error or yt_dlp.utils.DownloadError("no info")
 
     entry = info
     if isinstance(info, dict) and info.get("entries"):
@@ -213,9 +262,32 @@ def _download_video(url: str, outdir: Path) -> tuple[Path, str]:
 
 
 def _download_audio(query: str, outdir: Path) -> tuple[Path, dict]:
-    source = query if URL_RE.search(query) else f"ytsearch1:{query}"
-    with yt_dlp.YoutubeDL(_ydl_options(outdir, audio=True)) as ydl:
-        info = ydl.extract_info(source, download=True)
+    if URL_RE.search(query):
+        candidates = [(query, {})]
+        if _is_youtube(query):
+            candidates.append((query, _youtube_client_opts()))
+    else:
+        # YouTube first, then SoundCloud: it blocks server IPs much less often.
+        candidates = [
+            (f"ytsearch1:{query}", {}),
+            (f"ytsearch1:{query}", _youtube_client_opts()),
+            (f"scsearch1:{query}", {}),
+        ]
+
+    last_error: Exception | None = None
+    info = None
+    for source, extra in candidates:
+        opts = _ydl_options(outdir, audio=True)
+        opts.update(extra)
+        try:
+            with yt_dlp.YoutubeDL(opts) as ydl:
+                info = ydl.extract_info(source, download=True)
+            break
+        except yt_dlp.utils.DownloadError as exc:
+            last_error = exc
+            _clear_dir(outdir)
+    if info is None:
+        raise last_error or yt_dlp.utils.DownloadError("no info")
 
     entry = info["entries"][0] if info.get("entries") else info
     path = None
