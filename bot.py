@@ -14,6 +14,7 @@ Setup:
 from __future__ import annotations
 
 import asyncio
+import base64
 import html
 import logging
 import os
@@ -39,6 +40,8 @@ from telegram.ext import (
 
 BASE_DIR = Path(__file__).resolve().parent
 COOKIES_FILE = BASE_DIR / "cookies.txt"  # optional, for sites that require login
+# Render secret files are mounted here; upload cookies.txt in the dashboard.
+SECRET_COOKIES = Path("/etc/secrets/cookies.txt")
 FFMPEG = imageio_ffmpeg.get_ffmpeg_exe()
 
 MAX_UPLOAD = 50 * 1024 * 1024  # Telegram cloud limit for bot uploads
@@ -87,9 +90,28 @@ def _file_name(path: Path) -> str:
     return _trim(name, 80) or "file" + path.suffix
 
 
+def _cookies_path() -> Path | None:
+    """Where cookies live: env path, Render secret file, local file or base64 env."""
+    env_path = os.environ.get("COOKIES_FILE", "").strip()
+    for candidate in (Path(env_path) if env_path else None, SECRET_COOKIES, COOKIES_FILE):
+        if candidate and candidate.is_file():
+            return candidate
+
+    encoded = os.environ.get("COOKIES_B64", "").strip()
+    if encoded:
+        target = Path(tempfile.gettempdir()) / "yt-cookies.txt"
+        try:
+            target.write_bytes(base64.b64decode(encoded))
+            return target
+        except (ValueError, OSError):
+            log.warning("COOKIES_B64 is not valid base64; ignored")
+    return None
+
+
 def _friendly_error(exc: Exception) -> str:
     text = re.sub(r"\x1b\[[0-9;]*m", "", str(exc))
     low = text.lower()
+    log.warning("download error: %s", text.strip()[:500])
     if "unsupported url" in low:
         return (
             "🤷 Этот сайт не поддерживается. Пришлите ссылку на TikTok, "
@@ -97,14 +119,13 @@ def _friendly_error(exc: Exception) -> str:
         )
     if "sign in" in low or "login" in low or "log in" in low:
         return (
-            "🔒 Сайт требует вход. Положите файл cookies.txt рядом с bot.py "
-            "(как его получить — в README)."
+            "🔒 Сайт требует вход. Нужны cookies.txt — инструкция в README, "
+            "раздел «Cookies»."
         )
     if "private" in low:
         return "🔒 Видео приватное или доступно только по подписке."
     if "not found" in low or "unavailable" in low or "removed" in low:
         return "🔍 Не нашёл — возможно, видео удалено или ссылка битая."
-    log.warning("download error: %s", text.strip()[:500])
     return "❌ Не получилось скачать. Проверьте ссылку или попробуйте позже."
 
 
@@ -147,8 +168,9 @@ def _ydl_options(outdir: Path, audio: bool) -> dict:
             )
         },
     }
-    if COOKIES_FILE.is_file():
-        opts["cookiefile"] = str(COOKIES_FILE)
+    cookies = _cookies_path()
+    if cookies:
+        opts["cookiefile"] = str(cookies)
     if audio:
         opts["format"] = "bestaudio/best"
         opts["postprocessors"] = [
