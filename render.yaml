@@ -6,7 +6,7 @@ services:
     region: frankfurt
     buildCommand: pip install -r requirements.txt
     startCommand: python bot.py
-    healthCheckPath: /
+    # No healthCheckPath: in webhook mode the bot only answers on /<token>.
     envVars:
       - key: PYTHON_VERSION
         value: 3.11.9
