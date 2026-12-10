@@ -170,7 +170,18 @@ def _ydl_options(outdir: Path, audio: bool) -> dict:
     }
     cookies = _cookies_path()
     if cookies:
+        # yt-dlp writes the cookie jar back; secret mounts are read-only, so
+        # work on a throwaway copy that is deleted with the download folder.
+        local_cookies = outdir / "cookies.txt"
+        try:
+            if cookies.resolve() != local_cookies.resolve():
+                shutil.copyfile(cookies, local_cookies)
+                cookies = local_cookies
+        except OSError:
+            log.warning("cannot copy cookies from %s", cookies)
         opts["cookiefile"] = str(cookies)
+    if os.environ.get("DIAG_ON_START", "").strip():
+        opts.update({"quiet": False, "no_warnings": False, "verbose": True})
     if audio:
         opts["format"] = "bestaudio/best"
         opts["postprocessors"] = [
