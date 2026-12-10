@@ -117,6 +117,12 @@ def _friendly_error(exc: Exception) -> str:
             "🤷 Этот сайт не поддерживается. Пришлите ссылку на TikTok, "
             "Instagram, YouTube, X или VK."
         )
+    if "youtube" in low and ("not a bot" in low or "sign in" in low):
+        return (
+            "🎬 YouTube блокирует скачивание с серверов бота. "
+            "Пришлите название песни — поищу её на SoundCloud. "
+            "Видео скачиваю из TikTok, Instagram, X и VK."
+        )
     if "sign in" in low or "login" in low or "log in" in low:
         return (
             "🔒 Сайт требует вход. Нужны cookies.txt — инструкция в README, "
@@ -561,7 +567,7 @@ def main() -> None:
             outdir = Path(tempfile.mkdtemp(prefix="tgdl-diag-"))
             try:
                 path, entry = _download_audio(
-                    "https://www.youtube.com/watch?v=hTWKbfoikeg", outdir
+                    "Nirvana Smells Like Teen Spirit", outdir
                 )
                 log.info(
                     "DIAG ok: %s (%.2f MB, source=%s)",
