@@ -545,6 +545,26 @@ def main() -> None:
 
     _preflight(proxy, api_base + "/bot" if api_base else "https://api.telegram.org/bot")
 
+    if os.environ.get("DIAG_ON_START", "").strip():
+        def _diagnose() -> None:
+            outdir = Path(tempfile.mkdtemp(prefix="tgdl-diag-"))
+            try:
+                path, entry = _download_audio(
+                    "https://www.youtube.com/watch?v=hTWKbfoikeg", outdir
+                )
+                log.info(
+                    "DIAG ok: %s (%.2f MB, source=%s)",
+                    path.name,
+                    path.stat().st_size / 1024 / 1024,
+                    entry.get("extractor_key"),
+                )
+            except Exception as exc:  # noqa: BLE001 - diagnostics only
+                log.info("DIAG fail: %s", str(exc)[:500])
+            finally:
+                shutil.rmtree(outdir, ignore_errors=True)
+
+        threading.Thread(target=_diagnose, daemon=True).start()
+
     builder = (
         Application.builder()
         .token(token)
