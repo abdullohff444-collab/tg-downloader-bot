@@ -222,8 +222,12 @@ def _clear_dir(outdir: Path) -> None:
 
 def _youtube_client_opts() -> dict:
     # Datacenter IPs often get "Sign in to confirm you're not a bot".
-    # android_vr needs no login and sometimes passes where the default fails.
-    return {"extractor_args": {"youtube": {"player_client": ["android_vr"]}}}
+    # These players need no login and sometimes pass where the default fails.
+    return {
+        "extractor_args": {
+            "youtube": {"player_client": ["web_embedded", "tv", "ios"]}
+        }
+    }
 
 
 def _download_video(url: str, outdir: Path) -> tuple[Path, str]:
@@ -257,13 +261,33 @@ def _download_video(url: str, outdir: Path) -> tuple[Path, str]:
     return path, title
 
 
-def _audio_from_source(
-    source: str, outdir: Path, extra: dict
-) -> tuple[Path, dict]:
-    opts = _ydl_options(outdir, audio=True)
-    opts.update(extra)
-    with yt_dlp.YoutubeDL(opts) as ydl:
-        info = ydl.extract_info(source, download=True)
+def _download_audio(query: str, outdir: Path) -> tuple[Path, dict]:
+    if URL_RE.search(query):
+        candidates = [(query, {})]
+        if _is_youtube(query):
+            candidates.append((query, _youtube_client_opts()))
+    else:
+        # YouTube first, then SoundCloud: it blocks server IPs much less often.
+        candidates = [
+            (f"ytsearch1:{query}", {}),
+            (f"ytsearch1:{query}", _youtube_client_opts()),
+            (f"scsearch1:{query}", {}),
+        ]
+
+    last_error: Exception | None = None
+    info = None
+    for source, extra in candidates:
+        opts = _ydl_options(outdir, audio=True)
+        opts.update(extra)
+        try:
+            with yt_dlp.YoutubeDL(opts) as ydl:
+                info = ydl.extract_info(source, download=True)
+            break
+        except yt_dlp.utils.DownloadError as exc:
+            last_error = exc
+            _clear_dir(outdir)
+    if info is None:
+        raise last_error or yt_dlp.utils.DownloadError("no info")
 
     entry = info["entries"][0] if info.get("entries") else info
     path = None
@@ -276,54 +300,6 @@ def _audio_from_source(
     if path is None:
         raise yt_dlp.utils.DownloadError("no file after download")
     return path, entry
-
-
-def _search_soundcloud(query: str, outdir: Path) -> tuple[Path, dict]:
-    opts = _ydl_options(outdir, audio=True)
-    opts.update({"extract_flat": True, "skip_download": True})
-    with yt_dlp.YoutubeDL(opts) as ydl:
-        results = ydl.extract_info(f"scsearch5:{query}", download=False)
-
-    entries = [e for e in (results.get("entries") or []) if e]
-    last_error: Exception | None = None
-    # The first result is sometimes DRM-protected; try a few more.
-    for entry in entries[:3]:
-        url = entry.get("url") or entry.get("webpage_url")
-        if not url:
-            continue
-        try:
-            return _audio_from_source(url, outdir, {})
-        except yt_dlp.utils.DownloadError as exc:
-            last_error = exc
-            _clear_dir(outdir)
-    raise last_error or yt_dlp.utils.DownloadError("no playable SoundCloud result")
-
-
-def _download_audio(query: str, outdir: Path) -> tuple[Path, dict]:
-    if URL_RE.search(query):
-        candidates = [(query, {})]
-        if _is_youtube(query):
-            candidates.append((query, _youtube_client_opts()))
-    else:
-        candidates = [
-            (f"ytsearch1:{query}", {}),
-            (f"ytsearch1:{query}", _youtube_client_opts()),
-        ]
-
-    last_error: Exception | None = None
-    for source, extra in candidates:
-        try:
-            return _audio_from_source(source, outdir, extra)
-        except yt_dlp.utils.DownloadError as exc:
-            last_error = exc
-            _clear_dir(outdir)
-
-    if not URL_RE.search(query):
-        try:
-            return _search_soundcloud(query, outdir)
-        except yt_dlp.utils.DownloadError as exc:
-            last_error = exc
-    raise last_error or yt_dlp.utils.DownloadError("no info")
 
 
 # --- handlers --------------------------------------------------------------
@@ -545,6 +521,7 @@ def main() -> None:
     logging.getLogger("httpx").setLevel(logging.WARNING)  # hide token in URLs
 
     load_dotenv()
+    log.info("Cookies: %s", _cookies_path() or "none")
     token = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
     if not token or token == "PASTE_YOUR_TOKEN_HERE":
         raise SystemExit(
