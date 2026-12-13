@@ -27,6 +27,7 @@ from pathlib import Path
 
 import imageio_ffmpeg
 import yt_dlp
+import httpx
 from telegram import LinkPreviewOptions, Update
 from telegram.constants import ChatAction, ParseMode
 from telegram.error import BadRequest, TelegramError
@@ -48,15 +49,18 @@ MAX_UPLOAD = 50 * 1024 * 1024  # Telegram cloud limit for bot uploads
 DOWNLOAD_TIMEOUT = 900  # seconds
 URL_RE = re.compile(r"https?://\S+", re.IGNORECASE)
 SEMAPHORE = asyncio.Semaphore(3)  # parallel downloads cap
+GEMINI_MODEL = os.environ.get("GEMINI_MODEL", "gemini-3-flash-preview").strip() or "gemini-3-flash-preview"
 
 log = logging.getLogger("tg-downloader")
 
 WELCOME = (
-    "<b>Привет!</b> Я качаю видео и музыку.\n\n"
-    "🎬 <b>Видео:</b> пришлите ссылку (TikTok, Instagram, YouTube, X, VK…) — "
+    "<b>Привет!</b> Я качаю видео, музыку и угадываю фильмы.\n\n"
+    "🎬 <b>Видео по ссылке:</b> пришлите ссылку (TikTok, Instagram, YouTube, X, VK…) — "
     "пришлю файл без водяного знака.\n"
     "🎧 <b>Музыка:</b> напишите название песни или исполнителя — найду и пришлю mp3. "
-    "Можно и так: <code>/music название или ссылка</code>.\n\n"
+    "Можно и так: <code>/music название или ссылка</code>.\n"
+    "🎞 <b>Какой это фильм?</b> пришлите фото/скриншот или короткое видео/кружок — "
+    "попробую определить название.\n\n"
     "⚠️ Telegram разрешает ботам присылать файлы до 50 МБ."
 )
 
@@ -151,6 +155,149 @@ async def _delete(message) -> None:
 
 async def _run_in_thread(func, *args):
     return await asyncio.wait_for(asyncio.to_thread(func, *args), DOWNLOAD_TIMEOUT)
+
+
+# --- movie recognition -----------------------------------------------------
+
+
+GEMINI_PROMPT = (
+    "Определи фильм по этому кадру. Ответь по-русски и кратко:\n"
+    "1) Название фильма (оригинальное и русское), год выхода.\n"
+    "2) Уверенность: высокая / средняя / низкая.\n"
+    "3) Что за сцена или персонаж, по каким признакам узнал.\n"
+    "Если это не кадр из фильма или ты не уверен — честно скажи, что не можешь "
+    "определить, и предложи пару вероятных вариантов, если они есть. Не выдумывай."
+)
+
+
+def _gemini_identify(image: bytes, mime: str = "image/jpeg") -> str:
+    key = os.environ.get("GEMINI_API_KEY", "").strip()
+    if not key:
+        raise RuntimeError("GEMINI_API_KEY is not set")
+    url = (
+        "https://generativelanguage.googleapis.com/v1beta/models/"
+        f"{GEMINI_MODEL}:generateContent"
+    )
+    payload = {
+        "contents": [
+            {
+                "parts": [
+                    {"text": GEMINI_PROMPT},
+                    {
+                        "inline_data": {
+                            "mime_type": mime,
+                            "data": base64.b64encode(image).decode("ascii"),
+                        }
+                    },
+                ]
+            }
+        ],
+        "generationConfig": {"temperature": 0.2, "maxOutputTokens": 700},
+    }
+    with httpx.Client(timeout=60) as client:
+        resp = client.post(url, params={"key": key}, json=payload)
+    if resp.status_code != 200:
+        raise RuntimeError(f"gemini http {resp.status_code}: {resp.text[:300]}")
+    data = resp.json()
+    try:
+        parts = data["candidates"][0]["content"]["parts"]
+    except (KeyError, IndexError) as exc:
+        raise RuntimeError(f"gemini bad response: {str(data)[:300]}") from exc
+    return "".join(p.get("text", "") for p in parts).strip()
+
+
+def _extract_frame(video: Path, outdir: Path) -> Path:
+    """Grab one frame from a video with ffmpeg."""
+    import subprocess
+
+    frame = outdir / "frame.jpg"
+    for ts in ("1", "0"):
+        proc = subprocess.run(
+            [
+                FFMPEG,
+                "-y",
+                "-ss",
+                ts,
+                "-i",
+                str(video),
+                "-frames:v",
+                "1",
+                "-q:v",
+                "2",
+                str(frame),
+            ],
+            capture_output=True,
+        )
+        if proc.returncode == 0 and frame.is_file() and frame.stat().st_size > 0:
+            return frame
+    raise RuntimeError("could not extract a frame from the video")
+
+
+async def _identify_and_reply(
+    message, image: bytes, mime: str = "image/jpeg", status=None
+) -> None:
+    if status is None:
+        status = await message.reply_text("🔎 Смотрю кадр и ищу фильм…")
+    try:
+        text = await _run_in_thread(_gemini_identify, image, mime)
+    except asyncio.TimeoutError:
+        await _edit(status, "⌛ Распознавание заняло слишком много времени.")
+        return
+    except Exception as exc:  # noqa: BLE001 - show a friendly error
+        low = str(exc).lower()
+        log.warning("movie recognition failed: %s", str(exc)[:300])
+        if "gemini_api_key" in low:
+            await _edit(
+                status,
+                "🎞 Распознавание фильмов пока не настроено: нет ключа Gemini. "
+                "Добавьте GEMINI_API_KEY в переменные окружения.",
+            )
+        else:
+            await _edit(status, "❌ Не получилось распознать кадр. Попробуйте другой скриншот.")
+        return
+    if not text:
+        text = "🤷 Не смог определить фильм по этому кадру."
+    await _edit(status, text)
+
+
+async def handle_photo(message) -> None:
+    photo = message.photo[-1]
+    tg_file = await photo.get_file()
+    image = bytes(await tg_file.download_as_bytearray())
+    await _identify_and_reply(message, image, "image/jpeg")
+
+
+async def handle_media(message) -> None:
+    media = message.video or message.video_note or message.animation or message.document
+    mime = (getattr(media, "mime_type", "") or "").lower()
+    status = await message.reply_text("🔎 Беру кадр и ищу фильм…")
+    outdir = Path(tempfile.mkdtemp(prefix="tgdl-movie-"))
+    try:
+        if message.document is not None and mime.startswith("image/"):
+            await _delete(status)
+            tg_file = await media.get_file()
+            image = bytes(await tg_file.download_as_bytearray())
+            await _identify_and_reply(message, image, mime)
+            return
+
+        tg_file = await media.get_file()
+        video_path = outdir / "input.mp4"
+        try:
+            await tg_file.download_to_drive(video_path)
+        except TelegramError as exc:
+            log.warning("media download failed: %s", exc)
+            await _edit(
+                status,
+                "📦 Файл слишком большой для скачивания ботом. "
+                "Пришлите скриншот или короткий фрагмент.",
+            )
+            return
+
+        frame = await _run_in_thread(_extract_frame, video_path, outdir)
+        image = frame.read_bytes()
+        await _identify_and_reply(message, image, "image/jpeg", status=status)
+    finally:
+        shutil.rmtree(outdir, ignore_errors=True)
 
 
 # --- yt-dlp plumbing -------------------------------------------------------
@@ -379,9 +526,25 @@ async def on_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
             await handle_music(message, text)
 
 
+async def on_photo(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    message = update.effective_message
+    if not message or not message.photo:
+        return
+    async with SEMAPHORE:
+        await handle_photo(message)
+
+
+async def on_media(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    message = update.effective_message
+    if not message:
+        return
+    async with SEMAPHORE:
+        await handle_media(message)
+
+
 async def on_unsupported(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     await update.effective_message.reply_text(
-        "Пришлите ссылку на видео или напишите название песни 🙂"
+        "Пришлите ссылку на видео, название песни или фото/видео из фильма 🙂"
     )
 
 
@@ -625,6 +788,16 @@ def main() -> None:
     app.add_handler(CommandHandler(["start", "help"], cmd_start))
     app.add_handler(CommandHandler("music", cmd_music))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, on_text))
+    app.add_handler(MessageHandler(filters.PHOTO, on_photo))
+    app.add_handler(
+        MessageHandler(
+            filters.VIDEO | filters.VIDEO_NOTE | filters.ANIMATION,
+            on_media,
+        )
+    )
+    app.add_handler(
+        MessageHandler(filters.Document.IMAGE | filters.Document.VIDEO, on_media)
+    )
     app.add_handler(MessageHandler(~filters.TEXT, on_unsupported))
 
     log.info("Бот запущен. Остановить: Ctrl+C")
