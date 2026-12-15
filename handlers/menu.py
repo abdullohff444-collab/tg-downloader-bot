@@ -14,6 +14,7 @@ from database import db, favorites, history, states, users
 from handlers import common
 from keyboards import main as kb
 from services import files
+from utils import navigation
 from utils.i18n import t
 
 AUDIO_TOOLS = {"vocal", "clean", "convert", "editor", "stt"}
@@ -22,6 +23,8 @@ PHOTO_TOOLS = {"thumbnail", "bgremove", "enhance", "ocr", "image_analyze"}
 
 async def cmd_start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     lang = common.register(update)
+    if await common.access_denied(update, lang):
+        return
     states.clear(common.user_id(update))
     await common.send_text(
         update.effective_message,
@@ -32,7 +35,9 @@ async def cmd_start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
 
 
 async def cmd_help(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    lang = common.lang_of(update)
+    lang = common.register(update)
+    if await common.access_denied(update, lang):
+        return
     await common.send_text(
         update.effective_message,
         t("help", lang),
@@ -45,8 +50,10 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
     query = update.callback_query
     if query is None or query.message is None:
         return
-    await query.answer()
     lang = common.register(update)
+    if await common.access_denied(update, lang, query=query):
+        return
+    await query.answer()
     uid = common.user_id(update)
     data = query.data or ""
     message = query.message
@@ -65,6 +72,12 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
         await common.edit(message, t("r_cancelled", lang), kb.main_menu(lang))
         return
 
+    if data.startswith("retry:"):
+        tool = data.split(":", 1)[1]
+        if navigation.known_tool(tool):
+            await start_tool(update, context, tool, lang)
+        return
+
     if data.startswith("c:"):
         category = data[2:]
         await common.clear_state(uid)
@@ -76,7 +89,15 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
         return
 
     if data.startswith("t:") and not data.startswith("tr:"):
-        await start_tool(update, context, data[2:], lang)
+        tool = data[2:]
+        if navigation.known_tool(tool):
+            await start_tool(update, context, tool, lang)
+        return
+
+    if data.startswith("lyr:"):
+        from handlers import music_lyrics
+
+        await music_lyrics.on_callback(update, context, lang, data)
         return
 
     if data == "s":
@@ -117,7 +138,7 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
             return
         states.set(uid, "restore", "wait_db", {})
         await common.edit(
-            message, t("r_restore_ask", lang), kb.cancel_menu(lang)
+            message, t("r_restore_ask", lang), kb.cancel_menu(lang, None)
         )
         return
 
@@ -186,63 +207,86 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
 
 
 def is_admin(uid: int) -> bool:
-    return config.ADMIN_ID is not None and int(uid) == int(config.ADMIN_ID)
+    from admin.auth import is_owner
+
+    return is_owner(uid)
 
 
 async def start_tool(update, context, tool: str, lang: str) -> None:
     query = update.callback_query
     message = query.message
     uid = common.user_id(update)
+    if not navigation.known_tool(tool) or message is None:
+        return
     prompt = t(common.PROMPT_KEYS.get(tool, "st_working"), lang)
     await common.clear_state(uid)
+
+    from handlers import toolkit
+
+    if toolkit.is_tool(tool):
+        await toolkit.start(update, lang)
+        return
 
     if tool in AUDIO_TOOLS or tool in PHOTO_TOOLS or tool == "subtitles":
         step = "wait_audio" if tool in AUDIO_TOOLS else (
             "wait_media" if tool == "subtitles" else "wait_photo"
         )
         states.set(uid, tool, step, {})
-        markup = kb.cancel_menu(lang)
+        markup = kb.cancel_menu(lang, tool)
         if tool == "convert":
             markup = kb.format_menu(lang)
-        await common.edit(message, prompt, markup)
+        await common.edit_or_send(message, prompt, markup, lang=lang)
         return
 
     if tool == "collage":
         states.set(uid, "collage", "collect", {"paths": [], "dir": str(files.temp_dir("mh-collage-"))})
-        await common.edit(
-            message, prompt, kb.done_menu(lang, "coll:done", "coll:clear")
+        await common.edit_or_send(
+            message,
+            prompt,
+            kb.done_menu(lang, "coll:done", "coll:clear", "collage"),
+            lang=lang,
         )
         return
 
     if tool == "assistant":
         states.set(uid, "assistant", "chat", {"history": []})
-        await common.edit(
-            message, prompt + "\n\n" + t("ai_quota", lang), kb.assistant_menu(lang)
+        await common.edit_or_send(
+            message,
+            prompt + "\n\n" + t("ai_quota", lang),
+            kb.assistant_menu(lang),
+            lang=lang,
         )
         return
 
     if tool == "translate":
         states.set(uid, "translate", "choose_lang", {})
-        await common.edit(
-            message, t("p_translate_choose", lang), kb.target_language_menu(lang)
+        await common.edit_or_send(
+            message, t("p_translate_choose", lang), kb.target_language_menu(lang), lang=lang
         )
         return
 
-    if tool in {"qr", "link", "summarize"}:
+    if tool in {"qr", "link", "summarize", "lyrics_search"}:
         states.set(uid, tool, "wait_text", {})
-        await common.edit(message, prompt, kb.cancel_menu(lang))
+        await common.edit_or_send(
+            message, prompt, kb.cancel_menu(lang, tool), lang=lang
+        )
         return
 
     if tool in {"pdf_merge", "zip"}:
         states.set(uid, tool, "collect", {"paths": []})
-        await common.edit(
-            message, prompt, kb.done_menu(lang, "docs:done", "docs:clear")
+        await common.edit_or_send(
+            message,
+            prompt,
+            kb.done_menu(lang, "docs:done", "docs:clear", tool),
+            lang=lang,
         )
         return
 
     if tool in {"pdf_split", "pdf_compress"}:
         states.set(uid, tool, "wait_pdf", {})
-        await common.edit(message, prompt, kb.cancel_menu(lang))
+        await common.edit_or_send(
+            message, prompt, kb.cancel_menu(lang, tool), lang=lang
+        )
         return
 
     if tool == "speedtest":
@@ -250,7 +294,7 @@ async def start_tool(update, context, tool: str, lang: str) -> None:
         return
 
     # Legacy tools: video download, movie recognition, music search.
-    await common.edit(message, prompt, kb.back_menu(lang))
+    await common.edit_or_send(message, prompt, kb.cancel_menu(lang, tool), lang=lang)
 
 
 async def run_speedtest(update, lang: str, message) -> None:
@@ -270,7 +314,6 @@ async def run_speedtest(update, lang: str, message) -> None:
         f"{t('l_server', lang)}: {common.esc(result['server'])}"
     )
     await common.finish_text(message, text, "speedtest", lang)
-    await common.send_text(message, t("menu_title", lang), lang, kb.main_menu(lang))
 
 
 def stats_text(lang: str, uid: int) -> str:
@@ -336,7 +379,7 @@ async def history_view(update, lang: str, message, rest: str) -> None:
         if item.get("file_id") or item.get("result"):
             rows.append([B(t("open", lang), callback_data=f"h:open:{item['id']}")])
         rows.append([B("⭐", callback_data=f"fav:h:{item['id']}")])
-        rows.append([B(t("back", lang), callback_data="h:0")])
+        rows.append([B(t("back", lang), callback_data="h:0"), B(t("menu", lang), callback_data="m")])
         await common.edit(message, text, M(rows))
         return
 

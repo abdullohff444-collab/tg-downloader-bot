@@ -19,6 +19,7 @@ from telegram.error import TelegramError
 import config
 from handlers import common
 from services import ai, files
+from utils import navigation
 from utils.validators import ValidationError, extract_url, validate_public_url
 
 log = logging.getLogger("media-hub.legacy")
@@ -268,14 +269,22 @@ async def handle_video(message, url: str, lang: str) -> None:
         try:
             path, title = await common.run_blocking(_download_video, url, outdir)
         except asyncio.TimeoutError:
-            await common.edit(status, t_key("e_timeout", lang))
+            await common.edit(
+                status, t_key("e_timeout", lang), navigation.error_nav(lang, "video_download")
+            )
             return
         except yt_dlp.utils.DownloadError as exc:
-            await common.edit(status, _friendly_error(exc, lang), markup=None)
+            await common.edit(
+                status,
+                _friendly_error(exc, lang),
+                navigation.error_nav(lang, "video_download"),
+            )
             return
         except Exception:  # noqa: BLE001 - user-facing fallback
             log.exception("video download failed: %s", url)
-            await common.edit(status, t_key("e_download", lang))
+            await common.edit(
+                status, t_key("e_download", lang), navigation.error_nav(lang, "video_download")
+            )
             return
 
         size = path.stat().st_size
@@ -283,6 +292,7 @@ async def handle_video(message, url: str, lang: str) -> None:
             await common.edit(
                 status,
                 t_key("e_send_size", lang).format(mb=size / 1024 / 1024),
+                navigation.error_nav(lang, "video_download"),
             )
             return
 
@@ -310,18 +320,28 @@ async def handle_music(message, query: str, lang: str) -> None:
         try:
             path, entry = await common.run_blocking(_download_audio, query, outdir)
         except asyncio.TimeoutError:
-            await common.edit(status, t_key("e_timeout", lang))
+            await common.edit(
+                status, t_key("e_timeout", lang), navigation.error_nav(lang, "music_find")
+            )
             return
         except yt_dlp.utils.DownloadError as exc:
-            await common.edit(status, _friendly_error(exc, lang))
+            await common.edit(
+                status, _friendly_error(exc, lang), navigation.error_nav(lang, "music_find")
+            )
             return
         except Exception:  # noqa: BLE001
             log.exception("audio download failed: %s", query)
-            await common.edit(status, t_key("e_notfound", lang))
+            await common.edit(
+                status, t_key("e_notfound", lang), navigation.error_nav(lang, "music_find")
+            )
             return
 
         if path.stat().st_size > config.MAX_UPLOAD_BYTES:
-            await common.edit(status, t_key("e_send_size", lang).format(mb=50))
+            await common.edit(
+                status,
+                t_key("e_send_size", lang).format(mb=50),
+                navigation.error_nav(lang, "music_find"),
+            )
             return
 
         title = entry.get("track") or entry.get("title") or path.stem
@@ -391,11 +411,13 @@ async def identify_movie(message, image: bytes, mime: str, lang: str, status=Non
             timeout=config.AI_TIMEOUT,
         )
     except asyncio.TimeoutError:
-        await common.edit(status, t_key("e_timeout", lang))
+        await common.edit(status, t_key("e_timeout", lang), navigation.error_nav(lang, "movie"))
         return
     except Exception as exc:  # noqa: BLE001 - friendly error
         log.warning("movie recognition failed: %s", str(exc)[:300])
-        await common.edit(status, common.ai_error_text(exc, lang))
+        await common.edit(
+            status, common.ai_error_text(exc, lang), navigation.error_nav(lang, "movie")
+        )
         return
     if not text:
         text = t_key("e_notfound", lang)
@@ -430,12 +452,18 @@ async def handle_movie_media(message, lang: str) -> None:
         frame = await common.run_blocking(_frame, path, outdir, timeout=90)
         await identify_movie(message, frame.read_bytes(), "image/jpeg", lang, status=status)
     except files.FileTooBig:
-        await common.edit(status, t_key("e_too_big", lang))
+        await common.edit(
+            status, t_key("e_too_big", lang), navigation.error_nav(lang, "movie")
+        )
     except TelegramError:
-        await common.edit(status, t_key("e_media_small", lang))
+        await common.edit(
+            status, t_key("e_media_small", lang), navigation.error_nav(lang, "movie")
+        )
     except Exception:  # noqa: BLE001 - friendly fallback
         log.exception("movie media failed")
-        await common.edit(status, t_key("e_generic", lang))
+        await common.edit(
+            status, t_key("e_generic", lang), navigation.error_nav(lang, "movie")
+        )
     finally:
         files.cleanup(outdir)
 

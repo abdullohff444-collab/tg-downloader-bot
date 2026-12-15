@@ -25,7 +25,8 @@ from telegram.ext import (
 )
 
 import config
-from database import db
+from admin import handlers as admin_handlers
+from database import db, events, states
 from handlers import common, menu, router
 from keyboards import main as kb
 from utils.i18n import t
@@ -36,8 +37,8 @@ log = logging.getLogger("media-hub")
 
 async def cmd_menu(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     lang = common.register(update)
-    from database import states
-
+    if await common.access_denied(update, lang):
+        return
     states.clear(common.user_id(update))
     await common.send_text(
         update.effective_message, t("menu_title", lang), lang, kb.main_menu(lang)
@@ -46,6 +47,8 @@ async def cmd_menu(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
 
 async def cmd_music(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     lang = common.register(update)
+    if await common.access_denied(update, lang):
+        return
     query = " ".join(context.args or []).strip()
     if not query:
         await common.send_text(
@@ -69,6 +72,8 @@ def common_semaphore():
 
 async def cmd_backup(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     lang = common.register(update)
+    if await common.access_denied(update, lang):
+        return
     uid = common.user_id(update)
     if not menu.is_admin(uid):
         await common.send_text(update.effective_message, t("e_admin", lang), lang)
@@ -86,12 +91,12 @@ async def cmd_backup(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
 
 async def cmd_restore(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     lang = common.register(update)
+    if await common.access_denied(update, lang):
+        return
     uid = common.user_id(update)
     if not menu.is_admin(uid):
         await common.send_text(update.effective_message, t("e_admin", lang), lang)
         return
-    from database import states
-
     states.set(uid, "restore", "wait_db", {})
     await common.send_text(
         update.effective_message,
@@ -155,6 +160,24 @@ def _preflight(proxy: str | None, url: str) -> None:
         ) from exc
 
 
+async def on_error(update: object, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Log unhandled errors, store a short record and keep the bot alive."""
+    exc = context.error
+    log.error("unhandled error", exc_info=exc)
+    try:
+        events.record_error("handler", f"{type(exc).__name__}: {exc}")
+    except Exception:  # noqa: BLE001 - never fail inside the error handler
+        log.exception("could not record error")
+    try:
+        if isinstance(update, Update) and update.effective_message:
+            lang = common.lang_of(update)
+            await common.send_text(
+                update.effective_message, t("e_generic", lang), lang
+            )
+    except Exception:  # noqa: BLE001
+        pass
+
+
 def build_application(token: str, proxy: str | None, api_base: str) -> Application:
     builder = (
         Application.builder()
@@ -178,6 +201,8 @@ def build_application(token: str, proxy: str | None, api_base: str) -> Applicati
     app.add_handler(CommandHandler("music", cmd_music))
     app.add_handler(CommandHandler("backup", cmd_backup))
     app.add_handler(CommandHandler("restore", cmd_restore))
+    app.add_handler(CommandHandler("admin", admin_handlers.cmd_admin))
+    app.add_handler(CallbackQueryHandler(admin_handlers.on_callback, pattern=r"^adm:"))
     app.add_handler(CallbackQueryHandler(menu.on_callback))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, router.on_text))
     app.add_handler(MessageHandler(filters.PHOTO, router.on_photo))
@@ -193,6 +218,7 @@ def build_application(token: str, proxy: str | None, api_base: str) -> Applicati
     )
     app.add_handler(MessageHandler(filters.Document.ALL, router.on_media))
     app.add_handler(MessageHandler(~filters.TEXT, router.on_unsupported))
+    app.add_error_handler(on_error)
     return app
 
 
@@ -211,6 +237,10 @@ def main() -> None:
     config.DATA_DIR.mkdir(parents=True, exist_ok=True)
     db.init_db(config.DB_PATH)
     log.info("Database: %s", config.DB_PATH)
+    if config.OWNER_ID is None:
+        log.warning("OWNER_ID is not set: the admin panel is disabled")
+    else:
+        log.info("Admin auth: configured via %s", config.OWNER_ID_SOURCE)
     if not config.GEMINI_API_KEY:
         log.warning("GEMINI_API_KEY is not set: AI tools will show a setup hint")
 

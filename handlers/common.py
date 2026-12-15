@@ -12,9 +12,9 @@ from telegram.constants import ParseMode
 from telegram.error import TelegramError
 
 import config
-from database import history, states, users
-from keyboards.main import favorite_button
+from database import events, history, states, users
 from services import ai
+from utils import navigation
 from utils.i18n import t
 from utils.rate_limit import LIMITER
 
@@ -40,20 +40,52 @@ def register(update) -> str:
     return record.get("language") or config.DEFAULT_LANGUAGE
 
 
+async def access_denied(update, lang: str, query=None) -> bool:
+    """Check blocking and maintenance mode for non-owner users."""
+    from admin.auth import is_owner
+
+    user = update.effective_user
+    if user is None or is_owner(user):
+        return False
+    uid = int(user.id)
+    key = ""
+    if users.is_blocked(uid):
+        key = "e_blocked"
+    elif events.get_setting("maintenance", "0") == "1":
+        key = "e_maintenance"
+    if not key:
+        return False
+    text = t(key, lang)
+    if query is not None:
+        try:
+            await query.answer(text[:200], show_alert=True)
+        except TelegramError:
+            pass
+        return True
+    await send_text(update.effective_message, text, lang, navigation.error_nav(lang))
+    return True
+
+
 async def allow(update, bucket: str = "light") -> bool:
     """Rate limit; replies with a friendly message when the limit is hit."""
-    ok, retry = LIMITER.check(user_id(update), bucket)
+    uid = user_id(update)
+    ok, retry = LIMITER.check(uid, bucket)
     if not ok:
         await send_text(
             update.effective_message,
             t("e_rate", lang_of(update), seconds=retry),
         )
-    return ok
+        return False
+    tool = (states.get(uid).get("tool") or "direct")[:64]
+    events.record_request(uid, tool)
+    return True
 
 
 async def send_text(message, text: str, lang: str, markup=None) -> None:
     if not message:
         return
+    if markup is None:
+        markup = navigation.error_nav(lang)
     text = text or "…"
     chunks = [text[i : i + 4000] for i in range(0, len(text), 4000)] or ["…"]
     for index, chunk in enumerate(chunks):
@@ -73,6 +105,7 @@ async def send_text(message, text: str, lang: str, markup=None) -> None:
 
 
 async def edit(message, text: str, markup=None) -> None:
+    text = text or "…"
     try:
         await message.edit_text(
             text,
@@ -80,8 +113,48 @@ async def edit(message, text: str, markup=None) -> None:
             link_preview_options=LinkPreviewOptions(is_disabled=True),
             reply_markup=markup,
         )
+    except TelegramError as exc:
+        if "not modified" in str(exc).lower():
+            return
+        # The target may be a media message or was deleted: show a fresh one.
+        try:
+            await message.reply_text(
+                text,
+                parse_mode=ParseMode.HTML,
+                link_preview_options=LinkPreviewOptions(is_disabled=True),
+                reply_markup=markup,
+            )
+        except TelegramError:
+            pass
+
+
+async def edit_or_send(message, text: str, markup=None, lang: str = "ru") -> bool:
+    """Edit a bot text message; if it is a media message, send a new prompt."""
+    text = text or "…"
+    try:
+        await message.edit_text(
+            text,
+            parse_mode=ParseMode.HTML,
+            link_preview_options=LinkPreviewOptions(is_disabled=True),
+            reply_markup=markup,
+        )
+        return True
+    except TelegramError as exc:
+        if "not modified" in str(exc).lower():
+            return True
+    if markup is None:
+        markup = navigation.prompt_markup(lang)
+    try:
+        await message.reply_text(
+            text,
+            parse_mode=ParseMode.HTML,
+            link_preview_options=LinkPreviewOptions(is_disabled=True),
+            reply_markup=markup,
+        )
+        return True
     except TelegramError:
-        pass
+        log.warning("failed to show prompt")
+        return False
 
 
 async def safe_delete(message) -> None:
@@ -136,7 +209,9 @@ async def finish_file(
     kind = _kind_for(path) if kind == "auto" else kind
     caption = caption or ""
     size = path.stat().st_size if path.is_file() else 0
+    uid = user_id_from_message(message)
     if size > config.MAX_UPLOAD_BYTES:
+        events.record_result(uid, tool, "error", is_file=True)
         await send_text(
             message, t("e_send_size", lang, mb=size / 1024 / 1024), lang
         )
@@ -198,10 +273,12 @@ async def finish_file(
                 kind = "document"
             except TelegramError:
                 log.warning("send failed: %s", exc)
+                events.record_result(uid, tool, "error", is_file=True)
                 await send_text(message, t("e_generic", lang), lang)
                 return
         else:
             log.warning("send failed: %s", exc)
+            events.record_result(uid, tool, "error", is_file=True)
             await send_text(message, t("e_generic", lang), lang)
             return
 
@@ -217,15 +294,17 @@ async def finish_file(
             break
 
     history_id = history.add(
-        user_id_from_message(message),
+        uid,
         tool,
         input_text=input_text,
         result=(caption or path.name)[:500],
         file_id=file_id,
         file_type=kind,
     )
+    events.record_result(uid, tool, "ok", is_file=True)
+    markup = navigation.result_markup(lang, tool, favorite_id=history_id)
     try:
-        await sent.edit_reply_markup(favorite_button(lang, history_id))
+        await sent.edit_reply_markup(markup)
     except TelegramError:
         pass
 
@@ -237,15 +316,20 @@ async def finish_text(
     lang: str,
     input_text: str = "",
     markup=None,
+    retry: bool | None = None,
 ) -> None:
+    uid = user_id_from_message(message)
     history_id = history.add(
-        user_id_from_message(message),
+        uid,
         tool,
         input_text=input_text,
         result=(text or "")[:2000],
     )
+    events.record_result(uid, tool, "ok", is_file=False)
     if markup is None:
-        markup = favorite_button(lang, history_id)
+        markup = navigation.result_markup(
+            lang, tool, favorite_id=history_id, retry=retry
+        )
     await send_text(message, text, lang, markup=markup)
 
 
@@ -262,6 +346,7 @@ PROMPT_KEYS = {
     "video_download": "p_send_video_link",
     "movie": "p_send_movie",
     "music_find": "p_send_song",
+    "lyrics_search": "p_lyrics_search",
     "subtitles": "p_send_video_or_audio",
     "vocal": "p_send_audio",
     "clean": "p_send_audio",
@@ -283,4 +368,26 @@ PROMPT_KEYS = {
     "pdf_compress": "p_send_pdf",
     "zip": "p_send_files",
     "link": "p_link",
+    "file_hash": "p_send_document",
+    "file_info": "p_send_document",
+    "archive_unpack": "p_send_archive",
+    "img_compress": "p_send_photo",
+    "img_webp": "p_send_photo",
+    "img_resize": "p_img_resize",
+    "video_compress": "p_send_video",
+    "video_mp3": "p_send_video",
+    "video_gif": "p_send_video",
+    "pdf_to_text": "p_send_pdf",
+    "docx_to_text": "p_send_docx",
+    "txt_to_pdf": "p_send_txt",
+    "csv_to_xlsx": "p_send_csv",
+    "xlsx_to_csv": "p_send_xlsx",
+    "json_format": "p_json",
+    "audio_tags": "p_send_audio",
+    "audio_cover": "p_send_audio",
+    "audio_tag_edit": "p_audio_tag_edit",
+    "passgen": "p_passgen",
+    "b64_encode": "p_b64enc",
+    "b64_decode": "p_b64dec",
+    "text_stats": "p_textstats",
 }

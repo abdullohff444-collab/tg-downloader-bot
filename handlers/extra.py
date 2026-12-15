@@ -8,6 +8,7 @@ from database import states
 from handlers import common
 from keyboards import main as kb
 from services import files, net
+from utils import navigation
 from utils.i18n import t
 from utils.validators import ValidationError, extract_url, validate_public_url
 
@@ -39,7 +40,9 @@ async def make_qr(update, text: str, lang: str) -> None:
         states.clear(uid)
     except Exception:  # noqa: BLE001
         log.exception("qr failed")
-        await common.send_text(message, t("e_generic", lang), lang)
+        await common.send_text(
+            message, t("e_generic", lang), lang, navigation.error_nav(lang, "qr")
+        )
     finally:
         files.cleanup(outdir)
 
@@ -52,7 +55,7 @@ async def analyze_link(update, text: str, lang: str) -> None:
         validate_public_url(url)
     except ValidationError as exc:
         await common.send_text(
-            message, t("e_bad_url", lang, reason=str(exc)), lang, kb.cancel_menu(lang)
+            message, t("e_bad_url", lang, reason=str(exc)), lang, kb.cancel_menu(lang, "link")
         )
         return
     status = await message.reply_text(t("st_analyzing", lang))

@@ -52,7 +52,7 @@ async def choose_translate_lang(update, lang: str, target: str) -> None:
     await common.edit(
         query.message,
         t("p_translate_text", lang) + f"\n\n→ {t(f'lang_{target}', lang)}",
-        kb.cancel_menu(lang),
+        kb.cancel_menu(lang, "translate"),
     )
 
 

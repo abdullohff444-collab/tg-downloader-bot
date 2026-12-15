@@ -12,7 +12,11 @@ from handlers import documents as doc_handlers
 from handlers import extra, images, legacy, menu
 from keyboards import main as kb
 from utils.i18n import t
-from utils.validators import looks_like_image_document
+from utils.validators import (
+    looks_like_audio_document,
+    looks_like_image_document,
+    looks_like_video_document,
+)
 
 log = logging.getLogger("media-hub.router")
 
@@ -29,11 +33,25 @@ def _state(update) -> tuple[str, str, dict]:
 
 async def on_text(update, context) -> None:
     lang = common.register(update)
+    if await common.access_denied(update, lang):
+        return
     message = update.effective_message
     text = (message.text or "").strip()
     if not text:
         return
     tool, step, _data = _state(update)
+    if tool.startswith("admin_"):
+        from admin import handlers as admin_handlers
+
+        await admin_handlers.on_text_input(update, text, lang)
+        return
+
+    from handlers import toolkit
+
+    if toolkit.is_tool(tool):
+        if await common.allow(update, "light"):
+            await toolkit.on_text(update, text, lang)
+        return
 
     if tool == "assistant":
         if await common.allow(update, "ai"):
@@ -55,6 +73,12 @@ async def on_text(update, context) -> None:
         if await common.allow(update, "light"):
             await extra.analyze_link(update, text, lang)
         return
+    if tool == "lyrics_search":
+        from handlers import music_lyrics
+
+        if await common.allow(update, "light"):
+            await music_lyrics.search_text(update, text, lang)
+        return
     if tool == "thumbnail" and step == "title":
         await images.title_text(update, text, lang)
         return
@@ -67,12 +91,12 @@ async def on_text(update, context) -> None:
 
     if tool in AUDIO_TOOLS:
         await common.send_text(
-            message, t("p_send_audio", lang), lang, kb.cancel_menu(lang)
+            message, t("p_send_audio", lang), lang, kb.cancel_menu(lang, tool)
         )
         return
     if tool in PHOTO_TOOLS:
         await common.send_text(
-            message, t("p_send_photo", lang), lang, kb.cancel_menu(lang)
+            message, t("p_send_photo", lang), lang, kb.cancel_menu(lang, tool)
         )
         return
     if tool == "collage":
@@ -80,7 +104,7 @@ async def on_text(update, context) -> None:
             message,
             t("p_send_photos", lang),
             lang,
-            kb.done_menu(lang, "coll:done", "coll:clear"),
+            kb.done_menu(lang, "coll:done", "coll:clear", "collage"),
         )
         return
     if tool in COLLECT_TOOLS:
@@ -88,12 +112,12 @@ async def on_text(update, context) -> None:
             message,
             t("p_send_pdfs" if tool == "pdf_merge" else "p_send_files", lang),
             lang,
-            kb.done_menu(lang, "docs:done", "docs:clear"),
+            kb.done_menu(lang, "docs:done", "docs:clear", tool),
         )
         return
     if tool in PDF_TOOLS:
         await common.send_text(
-            message, t("p_send_pdf", lang), lang, kb.cancel_menu(lang)
+            message, t("p_send_pdf", lang), lang, kb.cancel_menu(lang, tool)
         )
         return
 
@@ -103,10 +127,24 @@ async def on_text(update, context) -> None:
 
 async def on_photo(update, context) -> None:
     lang = common.register(update)
+    if await common.access_denied(update, lang):
+        return
     message = update.effective_message
     if not message.photo:
         return
     tool, _step, _data = _state(update)
+    if tool.startswith("admin_"):
+        from admin import handlers as admin_handlers
+
+        await admin_handlers.on_photo_input(update, lang)
+        return
+
+    from handlers import toolkit
+
+    if toolkit.is_tool(tool):
+        if await common.allow(update, "light"):
+            await toolkit.on_photo(update, lang)
+        return
 
     if tool == "collage":
         if await common.allow(update, "light"):
@@ -123,15 +161,64 @@ async def on_photo(update, context) -> None:
 
 async def on_media(update, context) -> None:
     lang = common.register(update)
+    if await common.access_denied(update, lang):
+        return
     message = update.effective_message
     tool, _step, _data = _state(update)
     document = getattr(message, "document", None)
+
+    if tool.startswith("admin_"):
+        from admin import handlers as admin_handlers
+
+        if document is not None:
+            await admin_handlers.on_document_input(update, lang)
+        else:
+            await common.send_text(
+                message,
+                "Отправьте фото как изображение или откройте /admin.",
+                lang,
+                kb.main_menu(lang),
+            )
+        return
 
     if tool == "restore":
         if document is not None:
             await menu.restore_database(message, lang)
         else:
             await common.send_text(message, t("r_restore_ask", lang), lang)
+        return
+
+    from handlers import toolkit
+
+    if toolkit.is_tool(tool):
+        if tool in toolkit.AUDIO_META_TOOLS:
+            media = (
+                getattr(message, "audio", None)
+                or getattr(message, "voice", None)
+                or (document if document is not None and looks_like_audio_document(document) else None)
+            )
+            if media is not None:
+                if await common.allow(update, "light"):
+                    await toolkit.on_audio_meta(update, lang)
+                return
+        if tool in toolkit.VIDEO_TOOLS:
+            media = (
+                getattr(message, "video", None)
+                or getattr(message, "animation", None)
+                or (document if document is not None and looks_like_video_document(document) else None)
+            )
+            if media is not None:
+                if await common.allow(update, "heavy"):
+                    await toolkit.on_video(update, lang)
+                return
+        if document is not None:
+            if await common.allow(update, "light"):
+                await toolkit.on_document(update, lang)
+            return
+        prompt_key = toolkit.PROMPTS.get(tool, "p_send_document")
+        await common.send_text(
+            message, t(prompt_key, lang), lang, kb.cancel_menu(lang, tool)
+        )
         return
 
     if document is not None and looks_like_image_document(document):
@@ -196,6 +283,8 @@ async def on_media(update, context) -> None:
 
 async def on_unsupported(update, context) -> None:
     lang = common.register(update)
+    if await common.access_denied(update, lang):
+        return
     await common.send_text(
         update.effective_message,
         t("help", lang),

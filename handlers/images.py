@@ -164,7 +164,7 @@ async def add_collage_photo(update, lang: str) -> None:
             message,
             t("collage_added", lang, count=len(paths)),
             lang,
-            kb.done_menu(lang, "coll:done", "coll:clear"),
+            kb.done_menu(lang, "coll:done", "coll:clear", "collage"),
         )
     except files.FileTooBig:
         await common.send_text(message, t("e_too_big", lang), lang)
@@ -201,7 +201,9 @@ async def collage_clear(update, lang: str) -> None:
     files.cleanup(Path(data["dir"]) if data.get("dir") else None)
     states.set(uid, "collage", "collect", {"paths": [], "dir": str(files.temp_dir("mh-collage-"))})
     await common.edit(
-        query.message, t("r_state_cleared", lang), kb.done_menu(lang, "coll:done", "coll:clear")
+        query.message,
+        t("r_state_cleared", lang),
+        kb.done_menu(lang, "coll:done", "coll:clear", "collage"),
     )
 
 

@@ -65,15 +65,23 @@ GEMINI_MODEL = (
 
 REMBG_MODEL = os.environ.get("REMBG_MODEL", "u2netp").strip() or "u2netp"
 SAFE_BROWSING_KEY = os.environ.get("SAFE_BROWSING_KEY", "").strip()
+# Optional free Genius API client token (https://genius.com/api-clients).
+GENIUS_TOKEN = os.environ.get("GENIUS_TOKEN", "").strip()
 
 _admin = os.environ.get("ADMIN_ID", "").strip()
 ADMIN_ID = int(_admin) if _admin.isdigit() else None
+# The owner is configured only through the environment. OWNER_ID is the
+# primary setting; ADMIN_ID stays supported as a backwards-compatible fallback.
+_owner = os.environ.get("OWNER_ID", "").strip()
+OWNER_ID = int(_owner) if _owner.isdigit() else ADMIN_ID
+OWNER_ID_SOURCE = "OWNER_ID" if _owner.isdigit() else ("ADMIN_ID" if ADMIN_ID is not None else "")
 
 # Rate limits: (requests, window seconds).
 RATE_LIMITS = {
     "light": (20, 60),
     "heavy": (5, 60),
     "ai": (10, 60),
+    "admin": (60, 60),
 }
 
 LANGUAGES = ("ru", "en", "uz")

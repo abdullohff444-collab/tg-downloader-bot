@@ -52,7 +52,7 @@ async def add_to_collection(update, tool: str, lang: str) -> None:
         message,
         t("st_collecting", lang) + f" ({len(paths)})",
         lang,
-        kb.done_menu(lang, "docs:done", "docs:clear"),
+        kb.done_menu(lang, "docs:done", "docs:clear", tool),
     )
 
 
@@ -121,7 +121,7 @@ async def docs_clear(update, lang: str) -> None:
     await common.edit(
         query.message,
         t("r_state_cleared", lang),
-        kb.done_menu(lang, "docs:done", "docs:clear"),
+        kb.done_menu(lang, "docs:done", "docs:clear", tool),
     )
 
 
@@ -156,7 +156,7 @@ async def handle_pdf(update, tool: str, lang: str) -> None:
             uid, "pdf_split", "pages", {"path": str(path), "dir": str(outdir), "pages": pages}
         )
         await common.send_text(
-            message, t("p_pdf_split", lang), lang, kb.cancel_menu(lang)
+            message, t("p_pdf_split", lang), lang, kb.cancel_menu(lang, "pdf_split")
         )
         return
 
@@ -192,7 +192,7 @@ async def split_pages(update, text: str, lang: str) -> None:
     try:
         pages = pdf.parse_page_ranges(text, int(data.get("pages") or 0))
     except (ValueError, pdf.PdfError):
-        await common.send_text(message, t("pdf_split_bad", lang), lang, kb.cancel_menu(lang))
+        await common.send_text(message, t("pdf_split_bad", lang), lang, kb.cancel_menu(lang, "pdf_split"))
         return
     try:
         outputs = await common.run_blocking(pdf.split, path, pages, outdir)

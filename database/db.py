@@ -69,6 +69,41 @@ CREATE TABLE IF NOT EXISTS usage (
 CREATE INDEX IF NOT EXISTS idx_history_user ON history(user_id, id DESC);
 CREATE INDEX IF NOT EXISTS idx_usage_user ON usage(user_id, id DESC);
 CREATE INDEX IF NOT EXISTS idx_favorites_user ON favorites(user_id, id DESC);
+
+CREATE TABLE IF NOT EXISTS events (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL,
+    kind TEXT NOT NULL DEFAULT 'request',
+    tool TEXT,
+    status TEXT NOT NULL DEFAULT 'ok',
+    is_file INTEGER NOT NULL DEFAULT 0,
+    meta TEXT,
+    created_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_events_created ON events(created_at);
+CREATE INDEX IF NOT EXISTS idx_events_user ON events(user_id, id DESC);
+
+CREATE TABLE IF NOT EXISTS errors (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    source TEXT,
+    message TEXT,
+    created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS admin_log (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    admin_id INTEGER NOT NULL,
+    action TEXT NOT NULL,
+    target TEXT,
+    result TEXT,
+    created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS bot_settings (
+    key TEXT PRIMARY KEY,
+    value TEXT
+);
 """
 
 
@@ -96,11 +131,28 @@ def get_conn():
         conn.close()
 
 
+def migrate() -> None:
+    """Create missing tables/columns without touching existing data."""
+    with get_conn() as conn:
+        conn.executescript(SCHEMA)
+        user_columns = {row["name"] for row in conn.execute("PRAGMA table_info(users)")}
+        if "is_blocked" not in user_columns:
+            conn.execute(
+                "ALTER TABLE users ADD COLUMN is_blocked INTEGER NOT NULL DEFAULT 0"
+            )
+        if "blocked_at" not in user_columns:
+            conn.execute("ALTER TABLE users ADD COLUMN blocked_at TEXT")
+        event_columns = {row["name"] for row in conn.execute("PRAGMA table_info(events)")}
+        if "is_file" not in event_columns:
+            conn.execute(
+                "ALTER TABLE events ADD COLUMN is_file INTEGER NOT NULL DEFAULT 0"
+            )
+
+
 def init_db(path: Path | str | None = None) -> None:
     if path is not None:
         set_path(path)
-    with get_conn() as conn:
-        conn.executescript(SCHEMA)
+    migrate()
 
 
 def checkpoint() -> None:

@@ -234,7 +234,7 @@ async def on_edit(update, lang: str, action: str) -> None:
     if action == "trim":
         data["step"] = "trim"
         states.set(uid, "editor", "trim", data)
-        await common.edit(query.message, t("p_trim", lang), kb.cancel_menu(lang))
+        await common.edit(query.message, t("p_trim", lang), kb.cancel_menu(lang, "editor"))
         return
 
     speed = None
@@ -279,7 +279,7 @@ async def on_trim_text(update, text: str, lang: str) -> None:
         if end <= start:
             raise ValidationError("range")
     except ValidationError:
-        await common.send_text(message, t("e_bad_time", lang), lang, kb.cancel_menu(lang))
+        await common.send_text(message, t("e_bad_time", lang), lang, kb.cancel_menu(lang, "editor"))
         return
     out = outdir / "trimmed.mp3"
     try:

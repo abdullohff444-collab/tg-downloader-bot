@@ -6,6 +6,7 @@ from telegram import InlineKeyboardButton as B
 from telegram import InlineKeyboardMarkup as M
 
 from config import LANGUAGES
+from utils import navigation
 from utils.i18n import t
 
 CATEGORIES = (
@@ -14,6 +15,10 @@ CATEGORIES = (
     ("images", "cat_images"),
     ("ai", "cat_ai"),
     ("docs", "cat_docs"),
+    ("files", "cat_files"),
+    ("data", "cat_data"),
+    ("audio", "cat_audio"),
+    ("productivity", "cat_productivity"),
     ("extra", "cat_extra"),
     ("history", "cat_history"),
     ("favorites", "cat_favorites"),
@@ -22,11 +27,15 @@ CATEGORIES = (
 )
 
 TOOLS = {
-    "video": ("video_download", "movie", "subtitles"),
-    "music": ("music_find", "vocal", "clean", "convert", "editor", "stt"),
-    "images": ("thumbnail", "bgremove", "enhance", "collage"),
+    "video": ("video_download", "movie", "subtitles", "video_compress", "video_mp3", "video_gif"),
+    "music": ("music_find", "lyrics_search", "vocal", "clean", "convert", "editor", "stt"),
+    "images": ("thumbnail", "bgremove", "enhance", "collage", "img_compress", "img_webp", "img_resize"),
     "ai": ("assistant", "ocr", "translate", "summarize", "image_analyze"),
-    "docs": ("pdf_merge", "pdf_split", "pdf_compress", "zip"),
+    "docs": ("pdf_merge", "pdf_split", "pdf_compress", "zip", "pdf_to_text", "docx_to_text", "txt_to_pdf"),
+    "files": ("file_hash", "file_info", "archive_unpack"),
+    "data": ("csv_to_xlsx", "xlsx_to_csv", "json_format"),
+    "audio": ("audio_tags", "audio_cover", "audio_tag_edit"),
+    "productivity": ("passgen", "b64_encode", "b64_decode", "text_stats"),
     "extra": ("qr", "speedtest", "link"),
 }
 
@@ -43,6 +52,14 @@ def main_menu(lang: str) -> M:
         ],
         [
             B(t("cat_docs", lang), callback_data="c:docs"),
+            B(t("cat_files", lang), callback_data="c:files"),
+        ],
+        [
+            B(t("cat_data", lang), callback_data="c:data"),
+            B(t("cat_audio", lang), callback_data="c:audio"),
+        ],
+        [
+            B(t("cat_productivity", lang), callback_data="c:productivity"),
             B(t("cat_extra", lang), callback_data="c:extra"),
         ],
         [
@@ -61,28 +78,35 @@ def category_menu(category: str, lang: str) -> M:
     keys = TOOLS.get(category, ())
     buttons = [B(t(f"tool_{key}", lang), callback_data=f"t:{key}") for key in keys]
     rows = [buttons[i : i + 2] for i in range(0, len(buttons), 2)]
-    rows.append([B(t("back", lang), callback_data="m")])
+    rows.append([B(t("back", lang), callback_data="m"), B(t("menu", lang), callback_data="m")])
     return M(rows)
 
 
 def back_menu(lang: str, target: str = "m") -> M:
-    return M([[B(t("back", lang), callback_data=target)]])
-
-
-def cancel_menu(lang: str) -> M:
+    if target == "m":
+        return M([[B(t("back", lang), callback_data="m")]])
     return M(
         [
-            [B(t("cancel", lang), callback_data="cancel")],
-            [B(t("menu", lang), callback_data="m")],
+            [
+                B(t("back", lang), callback_data=target),
+                B(t("menu", lang), callback_data="m"),
+            ]
         ]
     )
 
 
-def done_menu(lang: str, done: str, clear: str | None = None) -> M:
+def cancel_menu(lang: str, tool: str | None = None) -> M:
+    return navigation.prompt_markup(lang, tool)
+
+
+def done_menu(
+    lang: str, done: str, clear: str | None = None, tool: str | None = None
+) -> M:
     rows = [[B(t("done", lang), callback_data=done)]]
     if clear:
         rows.append([B(t("clear", lang), callback_data=clear)])
     rows.append([B(t("cancel", lang), callback_data="cancel")])
+    rows.extend(navigation.nav_footer(lang, tool))
     return M(rows)
 
 
@@ -90,7 +114,7 @@ def language_menu(lang: str) -> M:
     rows = []
     for code in LANGUAGES:
         rows.append([B(t(f"lang_{code}", lang), callback_data=f"lang:{code}")])
-    rows.append([B(t("back", lang), callback_data="s")])
+    rows.append([B(t("back", lang), callback_data="s"), B(t("menu", lang), callback_data="m")])
     return M(rows)
 
 
@@ -100,14 +124,21 @@ def target_language_menu(lang: str) -> M:
         B(t(f"lang_{code}", lang), callback_data=f"tr:{code}") for code in codes
     ]
     rows = [buttons[i : i + 3] for i in range(0, len(buttons), 3)]
-    rows.append([B(t("back", lang), callback_data="c:ai")])
+    rows.append([B(t("back", lang), callback_data="c:ai"), B(t("menu", lang), callback_data="m")])
     return M(rows)
 
 
 def format_menu(lang: str) -> M:
     formats = ("mp3", "wav", "flac", "ogg", "m4a")
     buttons = [B(t(f"btn_{fmt}", lang), callback_data=f"fmt:{fmt}") for fmt in formats]
-    return M([buttons[:3], buttons[3:], [B(t("cancel", lang), callback_data="cancel")]])
+    return M(
+        [
+            buttons[:3],
+            buttons[3:],
+            [B(t("cancel", lang), callback_data="cancel")],
+            *navigation.nav_footer(lang, "convert"),
+        ]
+    )
 
 
 def edit_menu(lang: str) -> M:
@@ -123,6 +154,7 @@ def edit_menu(lang: str) -> M:
         ],
         [B(t("ed_trim", lang), callback_data="ed:trim")],
         [B(t("cancel", lang), callback_data="cancel")],
+        *navigation.nav_footer(lang, "editor"),
     ]
     return M(rows)
 
@@ -132,6 +164,7 @@ def skip_menu(lang: str, done: str = "thumb:go") -> M:
         [
             [B(t("skip", lang), callback_data=done)],
             [B(t("cancel", lang), callback_data="cancel")],
+            *navigation.nav_footer(lang, "thumbnail"),
         ]
     )
 
@@ -145,7 +178,7 @@ def settings_menu(lang: str, is_admin: bool = False) -> M:
     if is_admin:
         rows.append([B(t("s_backup", lang), callback_data="s:backup")])
         rows.append([B(t("s_restore", lang), callback_data="s:restore")])
-    rows.append([B(t("back", lang), callback_data="m")])
+    rows.append([B(t("back", lang), callback_data="m"), B(t("menu", lang), callback_data="m")])
     return M(rows)
 
 
